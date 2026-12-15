@@ -7,6 +7,7 @@
     "license": "LGPL-3",
     "depends": [
         "base",
+        "web",
         "sale_management",
         "stock",
         "account",
@@ -14,8 +15,16 @@
     ],
     "data": [
         "security/ir.model.access.csv",
+        "security/ir_rule.xml",
         "views/ai_chat_views.xml",
     ],
+    "assets": {
+        "web.assets_backend": [
+            "somaza_ai_chat/static/src/components/ai_chat_client.js",
+            "somaza_ai_chat/static/src/components/ai_chat_client.xml",
+            "somaza_ai_chat/static/src/components/ai_chat_client.css",
+        ],
+    },
     "application": True,
     "installable": True,
 }

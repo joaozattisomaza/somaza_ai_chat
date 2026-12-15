@@ -1,4 +1,3 @@
-import html
 import json
 import logging
 from datetime import date, timedelta
@@ -115,36 +114,18 @@ class SomazaAIChat(models.Model):
     )
     question = fields.Text(string="Sua pergunta")
     message_ids = fields.One2many("somaza.ai.chat.message", "chat_id", string="Mensagens")
-    history_html = fields.Html(string="Conversa", compute="_compute_history_html", sanitize=False)
 
-    @api.depends("message_ids.role", "message_ids.content", "message_ids.create_date")
-    def _compute_history_html(self):
-        for rec in self:
-            if not rec.message_ids:
-                rec.history_html = (
-                    "<div style='padding:16px;color:#666;'>"
-                    "Pergunte sobre <b>vendas, estoque, clientes, contas a receber/pagar ou clientes inativos</b> "
-                    f"da empresa <b>{html.escape(rec.company_id.name)}</b>."
-                    "</div>"
-                )
-                continue
-            parts = ["<div style='display:flex;flex-direction:column;gap:10px;padding:8px;'>"]
-            for msg in rec.message_ids.sorted("id"):
-                safe_text = html.escape(msg.content or "").replace("\n", "<br/>")
-                if msg.role == "user":
-                    parts.append(
-                        f"<div style='align-self:flex-end;max-width:80%;background:#714B67;color:#fff;"
-                        f"padding:10px 14px;border-radius:12px;'>{safe_text}</div>"
-                    )
-                else:
-                    parts.append(
-                        f"<div style='align-self:flex-start;max-width:85%;background:#f3f4f6;color:#111827;"
-                        f"padding:10px 14px;border-radius:12px;border:1px solid #e5e7eb;'>{safe_text}</div>"
-                    )
-            parts.append("</div>")
-            rec.history_html = "".join(parts)
+    def _can_see_costs_and_payables(self) -> bool:
+        u = self.env.user
+        return (
+            u.has_group("account.group_account_readonly")
+            or u.has_group("purchase.group_purchase_user")
+            or u.has_group("base.group_system")
+        )
 
     def _exec_tool(self, name: str, args: dict) -> str:
+        if self.company_id not in self.env.user.company_ids:
+            raise UserError("Você não tem permissão para consultar dados desta empresa.")
         cid = self.company_id.id
         if name == "search_sales":
             domain = [("company_id", "=", cid), ("state", "=", "sale")]
@@ -169,15 +150,16 @@ class SomazaAIChat(models.Model):
 
         if name == "search_products_stock":
             q = (args.get("query") or "").strip()
+            if len(q) < 2:
+                return json.dumps({"error": "Informe ao menos 2 caracteres para buscar produtos."})
             domain = ["|", "|", ("name", "ilike", q), ("default_code", "ilike", q), ("barcode", "ilike", q)]
             if args.get("only_in_stock"):
                 domain = ["&", ("qty_available", ">", 0)] + domain
             lim = min(int(args.get("limit") or 20), 50)
-            rows = self.env["product.product"].with_company(cid).search_read(
-                domain,
-                ["default_code", "name", "barcode", "qty_available", "virtual_available", "list_price", "standard_price"],
-                limit=lim,
-            )
+            flds = ["default_code", "name", "barcode", "qty_available", "virtual_available", "list_price"]
+            if self._can_see_costs_and_payables():
+                flds.append("standard_price")
+            rows = self.env["product.product"].with_company(cid).search_read(domain, flds, limit=lim)
             return json.dumps(rows, default=str, ensure_ascii=False)
 
         if name == "search_customers":
@@ -192,6 +174,8 @@ class SomazaAIChat(models.Model):
             return json.dumps(rows, default=str, ensure_ascii=False)
 
         if name == "get_receivables_payables":
+            if args["move_type"] == "in_invoice" and not self._can_see_costs_and_payables():
+                return json.dumps({"error": "Sem permissão para consultar contas a pagar."})
             domain = [
                 ("company_id", "=", cid),
                 ("move_type", "=", args["move_type"]),
@@ -214,7 +198,9 @@ class SomazaAIChat(models.Model):
             return json.dumps({"summary": agg, "items": rows}, default=str, ensure_ascii=False)
 
         if name == "get_inactive_customers":
-            days = int(args.get("days_without_buy") or 180)
+            self.env["sale.order"].check_access_rights("read")
+            self.env["res.partner"].check_access_rights("read")
+            days = max(1, int(args.get("days_without_buy") or 180))
             cutoff = (date.today() - timedelta(days=days)).isoformat()
             min_spent = float(args.get("min_spent") or 0.0)
             lim = min(int(args.get("limit") or 20), 50)
@@ -283,17 +269,34 @@ class SomazaAIChat(models.Model):
 
         answer = ""
         for _ in range(5):
-            resp = client.chat.completions.create(
-                model=conn.model or "gpt-4o-mini",
-                messages=messages,
-                tools=TOOLS,
-                temperature=conn.temperature if conn.temperature is not None else 0.2,
-            )
+            try:
+                resp = client.chat.completions.create(
+                    model=conn.model or "gpt-4o-mini",
+                    messages=messages,
+                    tools=TOOLS,
+                    temperature=conn.temperature if conn.temperature is not None else 0.2,
+                )
+            except Exception as exc:
+                raise UserError(f"Erro na API de IA ({conn.model}): {exc}") from exc
             msg = resp.choices[0].message
             if not msg.tool_calls:
                 answer = msg.content or ""
                 break
-            messages.append(msg.model_dump(exclude_none=True))
+            messages.append({
+                "role": "assistant",
+                "content": msg.content or "",
+                "tool_calls": [
+                    {
+                        "id": tc.id,
+                        "type": "function",
+                        "function": {
+                            "name": tc.function.name,
+                            "arguments": tc.function.arguments,
+                        },
+                    }
+                    for tc in msg.tool_calls
+                ],
+            })
             for tc in msg.tool_calls:
                 args = json.loads(tc.function.arguments or "{}")
                 try:
@@ -316,6 +319,32 @@ class SomazaAIChat(models.Model):
             "content": answer,
         })
         return True
+
+    def action_ask_api(self, question: str):
+        self.ensure_one()
+        self.question = question
+        self.action_ask()
+        return {
+            "id": self.id,
+            "name": self.name,
+            "messages": [
+                {"id": m.id, "role": m.role, "content": m.content}
+                for m in self.message_ids.sorted("id")
+            ],
+        }
+
+    def get_chat_data(self):
+        self.ensure_one()
+        return {
+            "id": self.id,
+            "name": self.name,
+            "company_name": self.company_id.name,
+            "model": self.connection_id.model,
+            "messages": [
+                {"id": m.id, "role": m.role, "content": m.content}
+                for m in self.message_ids.sorted("id")
+            ],
+        }
 
 
 class SomazaAIChatMessage(models.Model):

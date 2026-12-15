@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-name="somaza_ai_chat.ChatClient">
+        <div class="somaza-chat-wrapper">
+            <aside class="somaza-chat-sidebar">
+                <button class="btn btn-primary w-100 mb-3" t-on-click="newChat">
+                    + Nova Conversa
+                </button>
+                <div class="somaza-chat-list">
+                    <t t-foreach="state.chats" t-as="chat" t-key="chat.id">
+                        <div t-attf-class="somaza-chat-item #{state.activeChatId === chat.id ? 'active' : ''}"
+                             t-on-click="() => this.selectChat(chat.id)">
+                            <span class="somaza-chat-item-title" t-esc="chat.name"/>
+                            <button class="somaza-chat-del" title="Excluir"
+                                    t-on-click="(ev) => this.deleteChat(chat.id, ev)">×</button>
+                        </div>
+                    </t>
+                </div>
+            </aside>
+
+            <main class="somaza-chat-main">
+                <header class="somaza-chat-header">
+                    <div>
+                        <strong t-esc="state.activeChatName"/>
+                        <span class="badge bg-secondary ms-2" t-if="state.companyName" t-esc="state.companyName"/>
+                    </div>
+                    <small class="text-muted" t-if="state.modelName">
+                        Modelo: <t t-esc="state.modelName"/>
+                    </small>
+                </header>
+
+                <div class="somaza-chat-messages">
+                    <t t-if="state.messages.length === 0">
+                        <div class="somaza-chat-empty">
+                            <h4>Assistente IA — Somaza</h4>
+                            <p>Pergunte sobre vendas, estoque, clientes, financeiro ou clientes inativos.</p>
+                            <div class="somaza-chat-suggestions">
+                                <button class="btn btn-outline-secondary btn-sm"
+                                        t-on-click="() => this.sendMessage('Quanto vendemos em 2026?')">
+                                    Quanto vendemos em 2026?
+                                </button>
+                                <button class="btn btn-outline-secondary btn-sm"
+                                        t-on-click="() => this.sendMessage('Quais os 10 clientes VIPs sem comprar há 180 dias?')">
+                                    Top 10 VIPs inativos (180 dias)
+                                </button>
+                                <button class="btn btn-outline-secondary btn-sm"
+                                        t-on-click="() => this.sendMessage('Qual o total de contas a receber vencidas hoje?')">
+                                    Contas a receber vencidas
+                                </button>
+                            </div>
+                        </div>
+                    </t>
+
+                    <t t-foreach="state.messages" t-as="msg" t-key="msg.id">
+                        <div t-attf-class="somaza-msg-row #{msg.role === 'user' ? 'user' : 'assistant'}">
+                            <div class="somaza-msg-bubble">
+                                <t t-out="formatHtml(msg.content)"/>
+                            </div>
+                        </div>
+                    </t>
+
+                    <t t-if="state.loading">
+                        <div class="somaza-msg-row assistant">
+                            <div class="somaza-msg-bubble text-muted">
+                                Consultando o Odoo e gerando resposta...
+                            </div>
+                        </div>
+                    </t>
+
+                    <t t-if="state.error">
+                        <div class="alert alert-danger m-2" role="alert" t-esc="state.error"/>
+                    </t>
+
+                    <div t-ref="messagesEnd"/>
+                </div>
+
+                <footer class="somaza-chat-input-bar">
+                    <textarea class="form-control" rows="2"
+                              placeholder="Digite sua pergunta e aperte Enter..."
+                              t-model="state.input"
+                              t-on-keydown="onKeyDown"
+                              t-att-disabled="state.loading"/>
+                    <button class="btn btn-primary" t-on-click="() => this.sendMessage()"
+                            t-att-disabled="state.loading">
+                        Enviar
+                    </button>
+                </footer>
+            </main>
+        </div>
+    </t>
+</templates>
