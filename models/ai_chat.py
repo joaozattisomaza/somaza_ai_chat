@@ -285,21 +285,15 @@ class SomazaAIChat(models.Model):
             if not msg.tool_calls:
                 answer = msg.content or ""
                 break
-            messages.append({
+            assistant_msg = {
                 "role": "assistant",
                 "content": msg.content or "",
-                "tool_calls": [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {
-                            "name": tc.function.name,
-                            "arguments": tc.function.arguments,
-                        },
-                    }
-                    for tc in msg.tool_calls
-                ],
-            })
+                "tool_calls": [tc.model_dump(exclude_none=True) for tc in msg.tool_calls],
+            }
+            extra = getattr(msg, "extra_content", None)
+            if extra:
+                assistant_msg["extra_content"] = extra
+            messages.append(assistant_msg)
             for tc in msg.tool_calls:
                 args = json.loads(tc.function.arguments or "{}")
                 try:
