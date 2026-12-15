@@ -28,6 +28,7 @@ TOOLS = [
                     "salesperson_name": {"type": "string", "description": "Parte do nome do vendedor"},
                     "limit": {"type": "integer", "description": "Limite de pedidos detalhados (padrao 15, max 30)"},
                 },
+                "required": [],
             },
         },
     },
@@ -206,17 +207,18 @@ class SomazaAIChat(models.Model):
             lim = min(int(args.get("limit") or 20), 50)
             self.env.cr.execute(
                 """
-                SELECT p.id, p.name, p.phone, p.mobile, u.login AS vendedor,
+                SELECT p.id, p.name, p.phone, p.mobile, COALESCE(up.name, u.login) AS vendedor,
                        MAX(so.date_order)::date AS ultima_compra,
                        COUNT(so.id) AS qtd_pedidos,
                        ROUND(SUM(so.amount_total)::numeric, 2) AS total_gasto
                 FROM sale_order so
                 JOIN res_partner p ON p.id = so.partner_id
                 LEFT JOIN res_users u ON u.id = p.user_id
+                LEFT JOIN res_partner up ON up.id = u.partner_id
                 WHERE so.company_id = %s
                   AND so.state = 'sale'
                   AND COALESCE(p.ref, '') != '1'
-                GROUP BY p.id, p.name, p.phone, p.mobile, u.login
+                GROUP BY p.id, p.name, p.phone, p.mobile, up.name, u.login
                 HAVING MAX(so.date_order)::date < %s
                    AND SUM(so.amount_total) >= %s
                 ORDER BY total_gasto DESC
@@ -277,7 +279,8 @@ class SomazaAIChat(models.Model):
                     temperature=conn.temperature if conn.temperature is not None else 0.2,
                 )
             except Exception as exc:
-                raise UserError(f"Erro na API de IA ({conn.model}): {exc}") from exc
+                detail = getattr(exc, "body", None) or getattr(getattr(exc, "response", None), "text", "") or str(exc)
+                raise UserError(f"Erro na API de IA ({conn.model}): {detail}") from exc
             msg = resp.choices[0].message
             if not msg.tool_calls:
                 answer = msg.content or ""
