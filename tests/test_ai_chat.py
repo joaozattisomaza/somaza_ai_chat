@@ -162,6 +162,91 @@ class TestSomazaAIChat(TransactionCase):
 
         with patch("odoo.addons.somaza_ai_chat.models.ai_chat.OpenAI") as mock_cls:
             mock_cls.return_value.chat.completions.create.side_effect = [r1, r2]
-            data = chat_a.action_ask_api("Tem sofa?")
+            data = chat_a.action_ask_api("Tem sofa?", reasoning_effort="low")
         self.assertEqual(data["name"], "Tem sofa?")
+        self.assertEqual(data["reasoning_effort"], "low")
         self.assertEqual(data["messages"][-1]["content"], "Resposta final OK")
+        self.assertEqual(mock_cls.return_value.chat.completions.create.call_args.kwargs["reasoning_effort"], "low")
+
+    def test_invoice_only_user_restricted_and_bank_fields_hidden(self):
+        invoice_only = self.env["res.users"].create({
+            "name": "Faturista",
+            "login": "faturista_test",
+            "company_id": self.company_a.id,
+            "company_ids": [(6, 0, [self.company_a.id])],
+            "groups_id": [(6, 0, [
+                self.env.ref("base.group_user").id,
+                self.env.ref("account.group_account_invoice").id,
+            ])],
+        })
+        plain_user = self.env["res.users"].create({
+            "name": "Comum",
+            "login": "comum_test",
+            "company_id": self.company_a.id,
+            "company_ids": [(6, 0, [self.company_a.id])],
+            "groups_id": [(6, 0, [self.env.ref("base.group_user").id])],
+        })
+        chat_inv = self.env["somaza.ai.chat"].with_user(invoice_only).create({"name": "Faturista"})
+        self.assertTrue(chat_inv._is_restricted_salesperson())
+        self.assertEqual(json.loads(chat_inv._exec_tool("get_top_debtors", {})), [])
+        self.assertEqual(json.loads(chat_inv._exec_tool("get_aging_report", {}))["buckets"], [])
+        self.assertEqual(json.loads(chat_inv._exec_tool("get_cashflow_forecast", {}))["forecast"], [])
+
+        chat_plain = self.env["somaza.ai.chat"].with_user(plain_user).create({"name": "Comum"})
+        journals = json.loads(chat_plain._exec_tool("list_bank_cash_journals", {}))
+        for j in journals:
+            self.assertNotIn("bank_id", j)
+            self.assertNotIn("bank_acc_number", j)
+
+    def test_underscore_code_price_filter_date_bounds_and_supplier_isolation(self):
+        prod_us = self.env["product.product"].create({
+            "name": "Mesa_Especial",
+            "default_code": "MESA_01",
+            "list_price": 2500.0,
+        })
+        prod_b = self.env["product.product"].create({
+            "name": "Exclusivo Filial B",
+            "default_code": "EXCL_B",
+            "company_id": self.company_b.id,
+            "list_price": 3000.0,
+        })
+        sup_b = self.env["res.partner"].create({"name": "Fornecedor B", "company_id": self.company_b.id})
+        self.env["product.supplierinfo"].create({
+            "partner_id": sup_b.id,
+            "product_tmpl_id": prod_b.product_tmpl_id.id,
+            "price": 1200.0,
+        })
+
+        chat_a = self.env["somaza.ai.chat"].with_user(self.user_a).create({"name": "Catalogo"})
+        by_code = json.loads(chat_a._exec_tool("search_products_stock", {"query": "MESA_01"}))
+        self.assertTrue(any(r["id"] == prod_us.id for r in by_code))
+        by_price = json.loads(chat_a._exec_tool("search_products_stock", {"price_min": 2400, "price_max": 2600}))
+        self.assertTrue(any(r["id"] == prod_us.id for r in by_price))
+        sups = json.loads(chat_a._exec_tool("search_product_suppliers", {"product_query": "Exclusivo Filial B"}))
+        self.assertEqual(sups, [])
+
+        self.assertIsNone(chat_a._parse_date("9999-12-31"))
+        self.assertIn("error", json.loads(chat_a.with_user(self.buyer)._exec_tool("get_margin_analysis", {"group_by": "invalid"})))
+
+    def test_tool_sql_error_uses_savepoint_and_does_not_abort_chat(self):
+        chat_a = self.env["somaza.ai.chat"].with_user(self.user_a).create({"name": "Nova Consulta"})
+        tc = SimpleNamespace(
+            id="tc_err",
+            function=SimpleNamespace(name="search_sales", arguments="{}"),
+            model_dump=lambda exclude_none=True: {
+                "id": "tc_err",
+                "type": "function",
+                "function": {"name": "search_sales", "arguments": "{}"},
+            },
+        )
+        r1 = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[tc]))])
+        r2 = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="Recuperado OK", tool_calls=[]))])
+
+        def boom(*_args, **_kwargs):
+            chat_a.env.cr.execute("SELECT 1 / 0")
+
+        with patch("odoo.addons.somaza_ai_chat.models.ai_chat.OpenAI") as mock_cls, \
+             patch.object(type(chat_a), "_tool_search_sales", side_effect=boom):
+            mock_cls.return_value.chat.completions.create.side_effect = [r1, r2]
+            data = chat_a.action_ask_api("Teste savepoint")
+        self.assertEqual(data["messages"][-1]["content"], "Recuperado OK")

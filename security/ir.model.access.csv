@@ -1,3 +1,4 @@
 id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
 access_somaza_ai_chat_user,somaza.ai.chat.user,model_somaza_ai_chat,base.group_user,1,1,1,1
 access_somaza_ai_chat_msg_user,somaza.ai.chat.message.user,model_somaza_ai_chat_message,base.group_user,1,0,0,0
+access_somaza_ai_chat_msg_admin,somaza.ai.chat.message.admin,model_somaza_ai_chat_message,base.group_system,1,1,1,1

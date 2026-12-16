@@ -16,17 +16,23 @@ function escapeHtml(str) {
 function formatMessageHtml(text) {
     let safe = escapeHtml(text).replace(/\u0000/g, "");
     const codeBlocks = [];
-    safe = safe.replace(/```[\w]*\n?([\s\S]*?)```/g, (_, body) => {
+    const inlineCodes = [];
+    safe = safe.replace(/```[^\n]*\n?([\s\S]*?)```/g, (_, body) => {
         const idx = codeBlocks.length;
         codeBlocks.push(`<pre class="somaza-code-block"><code>${body.replace(/\n$/, "")}</code></pre>`);
         return `\u0000CB_${idx}\u0000`;
     });
-    safe = safe.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+    safe = safe.replace(/`([^`\n]+)`/g, (_, body) => {
+        const idx = inlineCodes.length;
+        inlineCodes.push(`<code>${body}</code>`);
+        return `\u0000IC_${idx}\u0000`;
+    });
     safe = safe.replace(/^### (.+)\n?/gm, "<h6>$1</h6>");
     safe = safe.replace(/^## (.+)\n?/gm, "<h5>$1</h5>");
     safe = safe.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
     safe = safe.replace(/^[\*\-] (.+)$/gm, "• $1");
     safe = safe.replace(/\n/g, "<br/>");
+    safe = safe.replace(/\u0000IC_(\d+)\u0000/g, (_, idx) => inlineCodes[Number(idx)] || "");
     safe = safe.replace(/\u0000CB_(\d+)\u0000/g, (_, idx) => codeBlocks[Number(idx)] || "");
     return markup(safe);
 }
@@ -47,6 +53,13 @@ export class SomazaAIChatClient extends Component {
         this.messagesEndRef = useRef("messagesEnd");
         this.scrollTimer = null;
         this.selectSeq = 0;
+        this.loadingTargetChatId = null;
+        this.pendingByChat = {};
+        this.onGlobalKeyDown = (ev) => {
+            if (ev.key === "Escape" && this.state.sidebarOpen) {
+                this.state.sidebarOpen = false;
+            }
+        };
 
         this.state = useState({
             chats: [],
@@ -55,6 +68,7 @@ export class SomazaAIChatClient extends Component {
             chatCompanyId: null,
             companyName: this.companyService.currentCompany?.name || "",
             modelName: "",
+            reasoningEffort: "medium",
             messages: [],
             input: "",
             creatingChat: false,
@@ -70,10 +84,12 @@ export class SomazaAIChatClient extends Component {
         });
 
         onMounted(() => {
+            window.addEventListener("keydown", this.onGlobalKeyDown);
             this.scrollToBottom();
         });
 
         onWillUnmount(() => {
+            window.removeEventListener("keydown", this.onGlobalKeyDown);
             if (this.scrollTimer) {
                 clearTimeout(this.scrollTimer);
             }
@@ -85,12 +101,15 @@ export class SomazaAIChatClient extends Component {
         return Boolean(this.state.chatCompanyId && cur && this.state.chatCompanyId !== cur);
     }
 
-    get isActiveLoading() {
+    get isWaitingAiResponse() {
         return (
             this.state.creatingChat
-            || this.state.loadingChat
             || Boolean(this.state.activeChatId !== null && this.state.loadingChatIds[this.state.activeChatId])
         );
+    }
+
+    get isActiveLoading() {
+        return this.state.loadingChat || this.isWaitingAiResponse;
     }
 
     scrollToBottom() {
@@ -130,7 +149,11 @@ export class SomazaAIChatClient extends Component {
     }
 
     async selectChat(chatId) {
+        if (this.state.creatingChat) {
+            return;
+        }
         const seq = ++this.selectSeq;
+        this.loadingTargetChatId = chatId;
         this.state.error = "";
         this.state.loadingChat = true;
         this.state.messages = [];
@@ -145,7 +168,12 @@ export class SomazaAIChatClient extends Component {
             this.state.chatCompanyId = data.company_id || null;
             this.state.companyName = data.company_name || "";
             this.state.modelName = data.model || "";
-            this.state.messages = withFormattedHtml(data.messages);
+            this.state.reasoningEffort = data.reasoning_effort || "medium";
+            const msgs = withFormattedHtml(data.messages);
+            if (this.state.loadingChatIds[chatId] && this.pendingByChat[chatId]) {
+                msgs.push(this.pendingByChat[chatId]);
+            }
+            this.state.messages = msgs;
             this.scrollToBottom();
         } catch (err) {
             if (seq === this.selectSeq) {
@@ -154,33 +182,42 @@ export class SomazaAIChatClient extends Component {
         } finally {
             if (seq === this.selectSeq) {
                 this.state.loadingChat = false;
+                this.loadingTargetChatId = null;
             }
         }
     }
 
     startLocalNewChat() {
+        if (this.state.creatingChat) {
+            return;
+        }
         this.selectSeq++;
+        this.loadingTargetChatId = null;
         this.state.loadingChat = false;
         this.state.error = "";
         this.state.activeChatId = null;
         this.state.activeChatName = "Nova Consulta";
         this.state.chatCompanyId = this.companyService.currentCompany?.id || null;
         this.state.companyName = this.companyService.currentCompany?.name || "";
+        this.state.reasoningEffort = "medium";
         this.state.messages = [];
         this.state.sidebarOpen = false;
     }
 
     async deleteChat(chatId, ev) {
         ev.stopPropagation();
+        if (this.state.creatingChat) {
+            return;
+        }
         if (!window.confirm("Excluir esta conversa permanentemente?")) {
             return;
         }
-        this.selectSeq++;
-        delete this.state.loadingChatIds[chatId];
         try {
             await this.orm.unlink("somaza.ai.chat", [chatId]);
+            delete this.state.loadingChatIds[chatId];
+            delete this.pendingByChat[chatId];
             this.state.chats = this.state.chats.filter((c) => c.id !== chatId);
-            if (this.state.activeChatId === chatId) {
+            if (this.state.activeChatId === chatId || this.loadingTargetChatId === chatId) {
                 this.startLocalNewChat();
             }
         } catch (err) {
@@ -189,7 +226,7 @@ export class SomazaAIChatClient extends Component {
     }
 
     async onKeyDown(ev) {
-        if (ev.key === "Enter" && !ev.shiftKey) {
+        if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
             ev.preventDefault();
             await this.sendMessage();
         }
@@ -202,18 +239,16 @@ export class SomazaAIChatClient extends Component {
         }
         this.state.error = "";
         let targetChatId = this.state.activeChatId;
+        const selectedEffort = this.state.reasoningEffort || "medium";
 
         if (!targetChatId) {
-            const seqBefore = this.selectSeq;
             this.state.creatingChat = true;
             try {
                 const [newId] = await this.orm.create("somaza.ai.chat", [{
                     name: "Nova Consulta",
                     company_id: this.companyService.currentCompany?.id || false,
+                    reasoning_effort: selectedEffort,
                 }]);
-                if (seqBefore !== this.selectSeq) {
-                    return;
-                }
                 targetChatId = newId;
                 this.state.activeChatId = newId;
                 this.state.chatCompanyId = this.companyService.currentCompany?.id || null;
@@ -232,13 +267,14 @@ export class SomazaAIChatClient extends Component {
         }
 
         const tempMsg = { id: `tmp_${Date.now()}`, role: "user", content: text, html: formatMessageHtml(text) };
+        this.pendingByChat[targetChatId] = tempMsg;
         this.state.input = "";
         this.state.messages.push(tempMsg);
         this.state.loadingChatIds[targetChatId] = true;
         this.scrollToBottom();
 
         try {
-            const res = await this.orm.call("somaza.ai.chat", "action_ask_api", [[targetChatId], text]);
+            const res = await this.orm.call("somaza.ai.chat", "action_ask_api", [[targetChatId], text, selectedEffort]);
             const idx = this.state.chats.findIndex((c) => c.id === res.id);
             if (idx >= 0) {
                 const [item] = this.state.chats.splice(idx, 1);
@@ -249,16 +285,21 @@ export class SomazaAIChatClient extends Component {
                 this.state.activeChatName = res.name;
                 this.state.messages = withFormattedHtml(res.messages);
                 this.state.modelName = res.model || this.state.modelName;
+                this.state.reasoningEffort = res.reasoning_effort || selectedEffort;
             }
         } catch (err) {
+            const errMsg = err?.data?.message || err?.message || "Erro ao consultar a IA.";
+            this.state.error = errMsg;
             if (this.state.activeChatId === targetChatId) {
                 this.state.messages = this.state.messages.filter((m) => m.id !== tempMsg.id);
                 this.state.input = text;
-                this.state.error = err?.data?.message || err?.message || "Erro ao consultar a IA.";
             }
         } finally {
             delete this.state.loadingChatIds[targetChatId];
-            this.scrollToBottom();
+            delete this.pendingByChat[targetChatId];
+            if (this.state.activeChatId === targetChatId) {
+                this.scrollToBottom();
+            }
         }
     }
 }

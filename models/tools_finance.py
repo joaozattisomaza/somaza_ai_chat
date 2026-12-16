@@ -17,25 +17,40 @@ class FinanceToolsMixin(models.AbstractModel):
             where.append(f"({partner_alias}.user_id = %s OR {move_alias}.invoice_user_id = %s)")
             params.extend([self.env.uid, self.env.uid])
 
+    def _fetch_account_balances(self, cid: int, acc_ids: list[int] | None = None) -> dict[int, float]:
+        self.env["account.move.line"].check_access_rights("read")
+        where = ["aml.company_id = %s", "aml.parent_state = 'posted'"]
+        params: list = [cid]
+        if acc_ids is not None:
+            if not acc_ids:
+                return {}
+            where.append("aml.account_id = ANY(%s)")
+            params.append(acc_ids)
+        self._apply_ir_rule_sql(where, params, "account.move.line", "aml", [cid])
+        self.env.cr.execute(
+            f"SELECT aml.account_id, ROUND(COALESCE(SUM(aml.balance), 0)::numeric, 2) "
+            f"FROM account_move_line aml WHERE {' AND '.join(where)} GROUP BY aml.account_id",
+            tuple(params),
+        )
+        return {aid: float(bal) for aid, bal in self.env.cr.fetchall()}
+
     def _fetch_bank_balances(self, cid: int) -> list[dict]:
         self.env["account.journal"].check_access_rights("read")
-        self.env["account.move.line"].check_access_rights("read")
-        return self._query_dicts(
-            """
-            SELECT COALESCE(j.name->>'pt_BR', j.name->>'en_US', j.name::text) AS diario,
-                   j.type AS tipo,
-                   ROUND(COALESCE(SUM(aml.balance), 0)::numeric, 2) AS saldo
-            FROM account_journal j
-            LEFT JOIN account_move_line aml
-              ON aml.account_id = j.default_account_id
-             AND aml.company_id = j.company_id
-             AND aml.parent_state = 'posted'
-            WHERE j.company_id = %s AND j.active = TRUE AND j.type IN ('bank', 'cash')
-            GROUP BY j.name, j.type
-            ORDER BY j.type, diario
-            """,
-            (cid,),
+        journals = self.env["account.journal"].with_company(cid).search_read(
+            [("company_id", "=", cid), ("active", "=", True), ("type", "in", ["bank", "cash"])],
+            ["name", "type", "default_account_id"],
+            order="type, name",
         )
+        acc_ids = [j["default_account_id"][0] for j in journals if j.get("default_account_id")]
+        bal_map = self._fetch_account_balances(cid, acc_ids)
+        return [
+            {
+                "diario": j["name"],
+                "tipo": j["type"],
+                "saldo": bal_map.get(j["default_account_id"][0], 0.0) if j.get("default_account_id") else 0.0,
+            }
+            for j in journals
+        ]
 
     def _tool_search_customers(self, args: dict) -> str:
         self.env["res.partner"].check_access_rights("read")
@@ -47,57 +62,28 @@ class FinanceToolsMixin(models.AbstractModel):
         role = args.get("role") or "all"
         overdue_only = bool(args.get("only_with_credit_overdue"))
 
-        if len(q) < 2 and not city and not uf and not sp and not overdue_only:
+        if not self._has_min_chars(q, 2) and not city and not uf and not sp and not overdue_only:
             return json.dumps({"error": "Informe ao menos 2 caracteres (ou cidade/UF/vendedor)."})
-
-        if overdue_only:
-            self.env["account.move"].check_access_rights("read")
-            today_str = self._today().isoformat()
-            where = ["(p.company_id = %s OR p.company_id IS NULL)", "p.active = TRUE"]
-            params: list = [cid]
-            if len(q) >= 2:
-                where.append("(p.name ILIKE %s OR p.vat ILIKE %s OR p.city ILIKE %s)")
-                params.extend([f"%{q}%", f"%{q}%", f"%{q}%"])
-            if city:
-                where.append("p.city ILIKE %s")
-                params.append(f"%{city}%")
-            if uf:
-                where.append("st.code ILIKE %s")
-                params.append(uf)
-            if sp:
-                where.append("COALESCE(up.name, u.login) ILIKE %s")
-                params.append(f"%{sp}%")
-            if self._is_restricted_salesperson():
-                where.append("p.user_id = %s")
-                params.append(self.env.uid)
-            where.append(
-                "EXISTS (SELECT 1 FROM account_move am WHERE am.partner_id = p.id "
-                "AND am.company_id = %s AND am.move_type = 'out_invoice' "
-                "AND am.state = 'posted' AND am.payment_state IN ('not_paid', 'partial') "
-                "AND am.invoice_date_due < %s::date)"
-            )
-            params.extend([cid, today_str])
-            lim = self._clamp_limit(args.get("limit"), 15, 30)
-            rows = self._query_dicts(
-                f"""
-                SELECT p.id, p.name, p.vat, p.phone, p.mobile, p.email, p.city,
-                       st.code AS uf, COALESCE(up.name, u.login) AS vendedor
-                FROM res_partner p
-                LEFT JOIN res_country_state st ON st.id = p.state_id
-                LEFT JOIN res_users u ON u.id = p.user_id
-                LEFT JOIN res_partner up ON up.id = u.partner_id
-                WHERE {' AND '.join(where)}
-                ORDER BY p.name ASC
-                LIMIT %s
-                """,
-                params + [lim],
-            )
-            return json.dumps(rows, default=str, ensure_ascii=False)
 
         domain: list = [("company_id", "in", [cid, False]), ("active", "=", True)]
         if self._is_restricted_salesperson():
             domain.append(("user_id", "=", self.env.uid))
-        if len(q) >= 2:
+        if overdue_only:
+            self.env["account.move"].check_access_rights("read")
+            today_str = self._today().isoformat()
+            am_dom = [
+                ("company_id", "=", cid),
+                ("move_type", "=", "out_invoice"),
+                ("state", "=", "posted"),
+                ("payment_state", "in", ["not_paid", "partial"]),
+                ("invoice_date_due", "<", today_str),
+            ]
+            overdue_groups = self.env["account.move"].with_company(cid).read_group(am_dom, ["partner_id"], ["partner_id"])
+            overdue_pids = [g["partner_id"][0] for g in overdue_groups if g.get("partner_id")]
+            if not overdue_pids:
+                return json.dumps([])
+            domain.append(("id", "in", overdue_pids))
+        if self._has_min_chars(q, 2):
             domain += ["|", "|", ("name", "ilike", q), ("vat", "ilike", q), ("city", "ilike", q)]
         if city:
             domain.append(("city", "ilike", city))
@@ -155,6 +141,10 @@ class FinanceToolsMixin(models.AbstractModel):
 
         am = self.env["account.move"].with_company(cid)
         agg = am.read_group(domain, ["amount_residual:sum"], [])
+        summary = {
+            "amount_residual": round(float(agg[0]["amount_residual"] or 0.0), 2) if agg else 0.0,
+            "count": agg[0]["__count"] if agg else 0,
+        }
         lim = self._clamp_limit(args.get("limit"), 20, 40)
         order_dir = "invoice_date_due desc" if args.get("sort_desc") else "invoice_date_due asc"
         rows = am.search_read(
@@ -163,7 +153,7 @@ class FinanceToolsMixin(models.AbstractModel):
             limit=lim,
             order=order_dir,
         )
-        return json.dumps({"summary": agg, "items": rows}, default=str, ensure_ascii=False)
+        return json.dumps({"summary": summary, "items": rows}, default=str, ensure_ascii=False)
 
     def _tool_get_aging_report(self, args: dict) -> str:
         self.env["account.move"].check_access_rights("read")
@@ -184,9 +174,10 @@ class FinanceToolsMixin(models.AbstractModel):
         params: list = [cid, mt]
         if mt == "out_invoice":
             self._apply_ar_scope_sql(where, params, "p", "am")
+        self._apply_ir_rule_sql(where, params, "account.move", "am", [cid])
         if args.get("partner_name"):
-            where.append("p.name ILIKE %s")
-            params.append(f"%{self._clean_query(args['partner_name'])}%")
+            where.append("p.name ILIKE %s ESCAPE '\\'")
+            params.append(self._like_param(self._clean_query(args["partner_name"])))
 
         buckets = self._query_dicts(
             f"""
@@ -228,6 +219,7 @@ class FinanceToolsMixin(models.AbstractModel):
         params: list = [cid, mts]
         if not can_ap:
             self._apply_ar_scope_sql(where, params, "p", "am")
+        self._apply_ir_rule_sql(where, params, "account.move", "am", [cid])
 
         rows = self._query_dicts(
             f"""
@@ -268,15 +260,17 @@ class FinanceToolsMixin(models.AbstractModel):
         ]
         params: list = [cid]
         self._apply_ar_scope_sql(where, params, "p", "am")
+        self._apply_ir_rule_sql(where, params, "account.move", "am", [cid])
+        self._apply_ir_rule_sql(where, params, "res.partner", "p", [cid])
 
-        if self._bool_arg(args, "overdue_only", True):
-            where.append("am.invoice_date_due < %s::date")
-            params.append(today_str)
         if args.get("salesperson_name"):
-            where.append("COALESCE(up.name, u.login) ILIKE %s")
-            params.append(f"%{self._clean_query(args['salesperson_name'])}%")
+            where.append("COALESCE(up.name, u.login) ILIKE %s ESCAPE '\\'")
+            params.append(self._like_param(self._clean_query(args["salesperson_name"])))
         having = ["1=1"]
-        min_days = self._to_int(args.get("min_overdue_days"), 0)
+        if self._bool_arg(args, "overdue_only", True):
+            having.append("SUM(CASE WHEN am.invoice_date_due < %s::date THEN am.amount_residual ELSE 0 END) > 0")
+            params.append(today_str)
+        min_days = max(0, min(self._to_int(args.get("min_overdue_days"), 0), 36500))
         if min_days > 0:
             having.append("MAX(%s::date - am.invoice_date_due) >= %s")
             params.extend([today_str, min_days])
@@ -309,7 +303,7 @@ class FinanceToolsMixin(models.AbstractModel):
         self.env["res.partner"].check_access_rights("read")
         self.env["account.move"].check_access_rights("read")
         q = self._clean_query(args.get("query"))
-        if len(q) < 2:
+        if not self._has_min_chars(q, 2):
             return json.dumps({"error": "Informe ao menos 2 caracteres do cliente."})
         cid = self.company_id.id
         today_str = self._today().isoformat()
@@ -340,6 +334,7 @@ class FinanceToolsMixin(models.AbstractModel):
         ]
         ar_params: list = [cid, p["id"]]
         self._apply_ar_scope_sql(ar_where, ar_params, "rp", "am")
+        self._apply_ir_rule_sql(ar_where, ar_params, "account.move", "am", [cid])
         ar = self._query_dicts(
             f"""
             SELECT COUNT(am.id) AS titulos_abertos,
@@ -396,21 +391,17 @@ class FinanceToolsMixin(models.AbstractModel):
             return json.dumps({"error": "journal_type deve ser 'all', 'bank' ou 'cash'."})
         cid = self.company_id.id
         types = ["bank", "cash"] if jt == "all" else [jt]
+        can_bank_details = self._can_see_payables() or self.env.user.has_group("account.group_account_invoice")
+        flds = ["name", "code", "type", "default_account_id"]
+        if can_bank_details:
+            flds.extend(["bank_id", "bank_acc_number"])
         rows = self.env["account.journal"].with_company(cid).search_read(
             [("company_id", "=", cid), ("active", "=", True), ("type", "in", types)],
-            ["name", "code", "type", "bank_id", "bank_acc_number", "default_account_id"],
+            flds,
         )
         if self._bool_arg(args, "include_balances", True) and self._can_see_payables():
-            self.env["account.move.line"].check_access_rights("read")
             acc_ids = [r["default_account_id"][0] for r in rows if r.get("default_account_id")]
-            bal_map: dict[int, float] = {}
-            if acc_ids:
-                self.env.cr.execute(
-                    "SELECT account_id, ROUND(COALESCE(SUM(balance), 0)::numeric, 2) FROM account_move_line "
-                    "WHERE company_id = %s AND parent_state = 'posted' AND account_id = ANY(%s) GROUP BY account_id",
-                    (cid, acc_ids),
-                )
-                bal_map = {aid: float(b) for aid, b in self.env.cr.fetchall()}
+            bal_map = self._fetch_account_balances(cid, acc_ids)
             for r in rows:
                 aid = r["default_account_id"][0] if r.get("default_account_id") else None
                 r["saldo_contabil"] = bal_map.get(aid, 0.0) if aid else 0.0
@@ -432,6 +423,7 @@ class FinanceToolsMixin(models.AbstractModel):
         so_where = ["so.company_id = %s", "so.state = 'sale'"]
         so_params: list = [cid]
         self._apply_sales_scope_sql(so_where, so_params, "so")
+        self._apply_ir_rule_sql(so_where, so_params, "sale.order", "so", [cid])
 
         p_where = [
             "p.active = TRUE",
@@ -440,6 +432,7 @@ class FinanceToolsMixin(models.AbstractModel):
             "s.total_gasto >= %s",
         ]
         p_params: list = [cutoff, min_spent]
+        self._apply_ir_rule_sql(p_where, p_params, "res.partner", "p", [cid])
         if self._is_restricted_salesperson():
             p_where.append("p.user_id = %s")
             p_params.append(self.env.uid)
@@ -450,11 +443,11 @@ class FinanceToolsMixin(models.AbstractModel):
             p_where.append("s.ultima_compra >= %s::date")
             p_params.append(min_cut)
         if args.get("salesperson_name"):
-            p_where.append("COALESCE(up.name, u.login) ILIKE %s")
-            p_params.append(f"%{self._clean_query(args['salesperson_name'])}%")
+            p_where.append("COALESCE(up.name, u.login) ILIKE %s ESCAPE '\\'")
+            p_params.append(self._like_param(self._clean_query(args["salesperson_name"])))
         if args.get("city"):
-            p_where.append("p.city ILIKE %s")
-            p_params.append(f"%{self._clean_query(args['city'])}%")
+            p_where.append("p.city ILIKE %s ESCAPE '\\'")
+            p_params.append(self._like_param(self._clean_query(args["city"])))
         if args.get("brand"):
             self.env["sale.order.line"].check_access_rights("read")
             b_w = ["so2.partner_id = p.id", "so2.company_id = %s", "so2.state = 'sale'"]
@@ -576,6 +569,7 @@ class FinanceToolsMixin(models.AbstractModel):
         so_where = ["so.company_id = %s", "so.state = 'sale'", "so.date_order >= %s", "so.date_order < %s"]
         so_params: list = [cid, month_start_utc, next_day_utc]
         self._apply_sales_scope_sql(so_where, so_params, "so")
+        self._apply_ir_rule_sql(so_where, so_params, "sale.order", "so", [cid])
         w_so = " AND ".join(so_where)
 
         sales_summary = self._query_dicts(
@@ -614,6 +608,7 @@ class FinanceToolsMixin(models.AbstractModel):
         ]
         ar_params: list = [cid]
         self._apply_ar_scope_sql(ar_where, ar_params, "p", "am")
+        self._apply_ir_rule_sql(ar_where, ar_params, "account.move", "am", [cid])
         rec_summary = self._query_dicts(
             f"""
             SELECT ROUND(COALESCE(SUM(am.amount_residual), 0)::numeric, 2) AS receber_aberto,
@@ -629,15 +624,23 @@ class FinanceToolsMixin(models.AbstractModel):
         pay_summary: dict = {"restricted": True}
         bank_balances: list | dict = {"restricted": True}
         if self._can_see_payables():
+            pay_where = [
+                "am.company_id = %s",
+                "am.move_type = 'in_invoice'",
+                "am.state = 'posted'",
+                "am.payment_state IN ('not_paid', 'partial')",
+            ]
+            pay_params: list = [cid]
+            self._apply_ir_rule_sql(pay_where, pay_params, "account.move", "am", [cid])
             pay_summary = self._query_dicts(
-                """
-                SELECT ROUND(COALESCE(SUM(amount_residual), 0)::numeric, 2) AS pagar_aberto,
-                       ROUND(COALESCE(SUM(amount_residual) FILTER (WHERE invoice_date_due < %s::date), 0)::numeric, 2) AS pagar_vencido,
-                       ROUND(COALESCE(SUM(amount_residual) FILTER (WHERE invoice_date_due BETWEEN %s::date AND (%s::date + 7)), 0)::numeric, 2) AS pagar_prox_7d
-                FROM account_move
-                WHERE company_id = %s AND move_type = 'in_invoice' AND state = 'posted' AND payment_state IN ('not_paid', 'partial')
+                f"""
+                SELECT ROUND(COALESCE(SUM(am.amount_residual), 0)::numeric, 2) AS pagar_aberto,
+                       ROUND(COALESCE(SUM(am.amount_residual) FILTER (WHERE am.invoice_date_due < %s::date), 0)::numeric, 2) AS pagar_vencido,
+                       ROUND(COALESCE(SUM(am.amount_residual) FILTER (WHERE am.invoice_date_due BETWEEN %s::date AND (%s::date + 7)), 0)::numeric, 2) AS pagar_prox_7d
+                FROM account_move am
+                WHERE {' AND '.join(pay_where)}
                 """,
-                (ref_str, ref_str, ref_str, cid),
+                [ref_str, ref_str, ref_str] + pay_params,
             )[0]
             bank_balances = self._fetch_bank_balances(cid)
 

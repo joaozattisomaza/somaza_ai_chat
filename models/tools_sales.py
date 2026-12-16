@@ -8,6 +8,7 @@ from datetime import timedelta
 from odoo import models
 
 VALID_SALES_GROUP_BY = {"month", "year", "salesperson", "customer", "city", "uf", "product", "brand", "company"}
+VALID_MARGIN_GROUP_BY = {"product", "brand", "salesperson", "customer", "month", "order", "company"}
 
 
 class SalesToolsMixin(models.AbstractModel):
@@ -22,20 +23,22 @@ class SalesToolsMixin(models.AbstractModel):
         where = ["so.company_id = ANY(%s)", "so.state = 'sale'"]
         params: list = [cids]
         self._apply_sales_scope_sql(where, params, "so")
+        self._apply_ir_rule_sql(where, params, "sale.order", "so", cids)
+        self._apply_ir_rule_sql(where, params, "res.partner", "p", cids)
         self._add_date_range_sql(where, params, args.get("date_from"), args.get("date_to"))
 
         if args.get("partner_name"):
-            where.append("p.name ILIKE %s")
-            params.append(f"%{self._clean_query(args['partner_name'])}%")
+            where.append("p.name ILIKE %s ESCAPE '\\'")
+            params.append(self._like_param(self._clean_query(args["partner_name"])))
         if args.get("salesperson_name"):
-            where.append("COALESCE(up.name, u.login) ILIKE %s")
-            params.append(f"%{self._clean_query(args['salesperson_name'])}%")
+            where.append("COALESCE(up.name, u.login) ILIKE %s ESCAPE '\\'")
+            params.append(self._like_param(self._clean_query(args["salesperson_name"])))
         if args.get("city"):
-            where.append("p.city ILIKE %s")
-            params.append(f"%{self._clean_query(args['city'])}%")
+            where.append("p.city ILIKE %s ESCAPE '\\'")
+            params.append(self._like_param(self._clean_query(args["city"])))
         if args.get("state_code"):
-            where.append("st.code ILIKE %s")
-            params.append(self._clean_query(args["state_code"])[:2])
+            where.append("st.code ILIKE %s ESCAPE '\\'")
+            params.append(self._like_param(self._clean_query(args["state_code"])[:2], wrap=False))
         if args.get("min_amount") is not None:
             where.append("so.amount_total >= %s")
             params.append(self._to_float(args["min_amount"]))
@@ -50,10 +53,11 @@ class SalesToolsMixin(models.AbstractModel):
             self.env["product.product"].check_access_rights("read")
             sub_where = ["sol.order_id = so.id"]
             if pq:
+                lpq = self._like_param(pq)
                 sub_where.append(
-                    f"({self._pt_name_sql('pt')} ILIKE %s OR pp.default_code ILIKE %s OR pp.barcode ILIKE %s)"
+                    f"({self._pt_name_sql('pt')} ILIKE %s ESCAPE '\\' OR pp.default_code ILIKE %s ESCAPE '\\' OR pp.barcode ILIKE %s ESCAPE '\\')"
                 )
-                params.extend([f"%{pq}%", f"%{pq}%", f"%{pq}%"])
+                params.extend([lpq, lpq, lpq])
             if bq:
                 self._add_brand_sql(sub_where, params, bq, "pt")
             where.append(
@@ -135,20 +139,22 @@ class SalesToolsMixin(models.AbstractModel):
         where = ["so.company_id = ANY(%s)", "so.state = 'sale'"]
         params: list = [cids]
         self._apply_sales_scope_sql(where, params, "so")
+        self._apply_ir_rule_sql(where, params, "sale.order", "so", cids)
+        self._apply_ir_rule_sql(where, params, "res.partner", "p", cids)
         self._add_date_range_sql(where, params, args.get("date_from"), args.get("date_to"))
 
         if args.get("partner_name"):
-            where.append("p.name ILIKE %s")
-            params.append(f"%{self._clean_query(args['partner_name'])}%")
+            where.append("p.name ILIKE %s ESCAPE '\\'")
+            params.append(self._like_param(self._clean_query(args["partner_name"])))
         if args.get("salesperson_name"):
-            where.append("COALESCE(up.name, u.login) ILIKE %s")
-            params.append(f"%{self._clean_query(args['salesperson_name'])}%")
+            where.append("COALESCE(up.name, u.login) ILIKE %s ESCAPE '\\'")
+            params.append(self._like_param(self._clean_query(args["salesperson_name"])))
         if args.get("city"):
-            where.append("p.city ILIKE %s")
-            params.append(f"%{self._clean_query(args['city'])}%")
+            where.append("p.city ILIKE %s ESCAPE '\\'")
+            params.append(self._like_param(self._clean_query(args["city"])))
         if args.get("state_code"):
-            where.append("st.code ILIKE %s")
-            params.append(self._clean_query(args["state_code"])[:2])
+            where.append("st.code ILIKE %s ESCAPE '\\'")
+            params.append(self._like_param(self._clean_query(args["state_code"])[:2], wrap=False))
 
         pq = self._clean_query(args.get("product_query"))
         bq = self._clean_query(args.get("brand"))
@@ -160,10 +166,11 @@ class SalesToolsMixin(models.AbstractModel):
             self.env["sale.order.line"].check_access_rights("read")
             self.env["product.product"].check_access_rights("read")
             if pq:
+                lpq = self._like_param(pq)
                 where.append(
-                    f"({self._pt_name_sql('pt')} ILIKE %s OR pp.default_code ILIKE %s OR pp.barcode ILIKE %s)"
+                    f"({self._pt_name_sql('pt')} ILIKE %s ESCAPE '\\' OR pp.default_code ILIKE %s ESCAPE '\\' OR pp.barcode ILIKE %s ESCAPE '\\')"
                 )
-                params.extend([f"%{pq}%", f"%{pq}%", f"%{pq}%"])
+                params.extend([lpq, lpq, lpq])
             if bq:
                 self._add_brand_sql(where, params, bq, "pt")
 
@@ -261,23 +268,28 @@ class SalesToolsMixin(models.AbstractModel):
         self.env["sale.order.line"].check_access_rights("read")
         self.env["sale.order"].check_access_rights("read")
         self.env["product.product"].check_access_rights("read")
-        cids = self._resolve_allowed_companies(args.get("cross_company"))
         gb = args.get("group_by") or "product"
+        if gb not in VALID_MARGIN_GROUP_BY:
+            return json.dumps({"error": f"group_by inválido: {gb}"})
+        cids = self._resolve_allowed_companies(args.get("cross_company") or gb == "company")
         tz = self._user_tz()
         where = ["so.company_id = ANY(%s)", "so.state = 'sale'"]
         params: list = [cids]
         self._apply_sales_scope_sql(where, params, "so")
+        self._apply_ir_rule_sql(where, params, "sale.order", "so", cids)
+        self._apply_ir_rule_sql(where, params, "res.partner", "p", cids)
         self._add_date_range_sql(where, params, args.get("date_from"), args.get("date_to"))
 
         pq = self._clean_query(args.get("product_query"))
         if pq:
-            where.append(f"({self._pt_name_sql('pt')} ILIKE %s OR pp.default_code ILIKE %s)")
-            params.extend([f"%{pq}%", f"%{pq}%"])
+            lpq = self._like_param(pq)
+            where.append(f"({self._pt_name_sql('pt')} ILIKE %s ESCAPE '\\' OR pp.default_code ILIKE %s ESCAPE '\\')")
+            params.extend([lpq, lpq])
         if args.get("brand"):
             self._add_brand_sql(where, params, args["brand"], "pt")
         if args.get("salesperson_name"):
-            where.append("COALESCE(up.name, u.login) ILIKE %s")
-            params.append(f"%{self._clean_query(args['salesperson_name'])}%")
+            where.append("COALESCE(up.name, u.login) ILIKE %s ESCAPE '\\'")
+            params.append(self._like_param(self._clean_query(args["salesperson_name"])))
 
         desc_expr = self._pt_desc_sql("pt")
         dim_params: list = []
@@ -330,7 +342,7 @@ class SalesToolsMixin(models.AbstractModel):
             )
             SELECT grupo, receita, custo_est,
                    ROUND((receita - custo_est)::numeric, 2) AS lucro,
-                   ROUND(((receita - custo_est) * 100.0 / NULLIF(receita, 0))::numeric, 2) AS margem_pct
+                   CASE WHEN receita > 0 THEN ROUND(((receita - custo_est) * 100.0 / receita)::numeric, 2) ELSE NULL END AS margem_pct
             FROM calc
             ORDER BY {order_by}
             LIMIT %s
@@ -348,19 +360,23 @@ class SalesToolsMixin(models.AbstractModel):
         ncm = self._clean_query(args.get("ncm"))
         status = args.get("stock_status") or "all"
 
-        if len(q) < 2 and not bq and not ncm and status == "all":
-            return json.dumps({"error": "Informe ao menos 2 caracteres (ou marca/NCM/status de estoque)."})
+        has_price = args.get("price_min") is not None or args.get("price_max") is not None
+        if not self._has_min_chars(q, 2) and not bq and not ncm and status == "all" and not has_price:
+            return json.dumps({"error": "Informe ao menos 2 caracteres (ou marca/NCM/preço/status de estoque)."})
 
         where = ["pp.active = TRUE", "pt.active = TRUE", "(pt.company_id = ANY(%s) OR pt.company_id IS NULL)"]
         params: list = [cids]
-        if len(q) >= 2:
-            where.append(f"({self._pt_name_sql('pt')} ILIKE %s OR pp.default_code ILIKE %s OR pp.barcode ILIKE %s)")
-            params.extend([f"%{q}%", f"%{q}%", f"%{q}%"])
+        self._apply_ir_rule_sql(where, params, "product.product", "pp", cids)
+        self._apply_ir_rule_sql(where, params, "product.template", "pt", cids)
+        if self._has_min_chars(q, 2):
+            lq = self._like_param(q)
+            where.append(f"({self._pt_name_sql('pt')} ILIKE %s ESCAPE '\\' OR pp.default_code ILIKE %s ESCAPE '\\' OR pp.barcode ILIKE %s ESCAPE '\\')")
+            params.extend([lq, lq, lq])
         if bq:
             self._add_brand_sql(where, params, bq, "pt")
         if ncm:
-            where.append(f"{self._pt_desc_sql('pt')} ILIKE %s")
-            params.append(f"%NCM: {ncm}%")
+            where.append(f"{self._pt_desc_sql('pt')} ILIKE %s ESCAPE '\\'")
+            params.append(f"%NCM: {self._like_param(ncm, wrap=False)}%")
         if args.get("price_min") is not None:
             where.append("pt.list_price >= %s")
             params.append(self._to_float(args["price_min"]))
@@ -369,35 +385,45 @@ class SalesToolsMixin(models.AbstractModel):
             params.append(self._to_float(args["price_max"]))
 
         stock_cids = cids if args.get("cross_warehouse") else [cid]
+        st_cte = ""
+        st_join = ""
+        st_params: list = []
         if status in ("in_stock", "low_stock", "out_of_stock"):
             self.env["stock.quant"].check_access_rights("read")
             thresh = self._to_float(args.get("low_stock_threshold"), 3.0)
-            stock_sum = (
-                "SELECT COALESCE(SUM(sq.quantity), 0) FROM stock_quant sq "
+            sq_where = ["sq.company_id = ANY(%s)", "sl.usage = 'internal'"]
+            st_params.append(stock_cids)
+            self._apply_ir_rule_sql(sq_where, st_params, "stock.quant", "sq", stock_cids)
+            st_cte = (
+                "WITH st AS ("
+                "SELECT sq.product_id, COALESCE(SUM(sq.quantity), 0) AS qty "
+                "FROM stock_quant sq "
                 "JOIN stock_location sl ON sl.id = sq.location_id "
-                "WHERE sq.product_id = pp.id AND sq.company_id = ANY(%s) AND sl.usage = 'internal'"
+                f"WHERE {' AND '.join(sq_where)} "
+                "GROUP BY sq.product_id) "
             )
+            st_join = "LEFT JOIN st ON st.product_id = pp.id "
             if status == "in_stock":
-                where.append(f"({stock_sum}) > 0")
-                params.append(stock_cids)
+                where.append("COALESCE(st.qty, 0) > 0")
             elif status == "low_stock":
-                where.append(f"({stock_sum}) > 0 AND ({stock_sum}) <= %s")
-                params.extend([stock_cids, stock_cids, thresh])
+                where.append("COALESCE(st.qty, 0) > 0 AND COALESCE(st.qty, 0) <= %s")
+                params.append(thresh)
             else:
-                where.append(f"({stock_sum}) <= 0")
-                params.append(stock_cids)
+                where.append("COALESCE(st.qty, 0) <= 0")
 
         lim = self._clamp_limit(args.get("limit"), 20, 50)
         matched = self._query_dicts(
             f"""
+            {st_cte}
             SELECT pp.id
             FROM product_product pp
             JOIN product_template pt ON pt.id = pp.product_tmpl_id
+            {st_join}
             WHERE {' AND '.join(where)}
             ORDER BY pp.id ASC
             LIMIT %s
             """,
-            params + [lim],
+            st_params + params + [lim],
         )
         pids = [r["id"] for r in matched]
         if not pids:
@@ -406,20 +432,26 @@ class SalesToolsMixin(models.AbstractModel):
         flds = ["default_code", "name", "barcode", "qty_available", "virtual_available", "list_price"]
         if self._can_see_costs():
             flds.append("standard_price")
-        rows = self.env["product.product"].with_company(cid).search_read([("id", "in", pids)], flds)
+        prod_env = self.env["product.product"].with_company(cid)
+        if args.get("cross_warehouse"):
+            prod_env = prod_env.with_context(allowed_company_ids=cids)
+        rows = prod_env.search_read([("id", "in", pids)], flds)
 
         if args.get("cross_warehouse") and rows and len(cids) > 1:
             self.env["stock.quant"].check_access_rights("read")
+            cw_where = ["sq.company_id = ANY(%s)", "sq.product_id = ANY(%s)", "sl.usage = 'internal'"]
+            cw_params: list = [cids, pids]
+            self._apply_ir_rule_sql(cw_where, cw_params, "stock.quant", "sq", cids)
             self.env.cr.execute(
-                """
+                f"""
                 SELECT sq.product_id, rc.name AS empresa, ROUND(SUM(sq.quantity)::numeric, 2) AS qty
                 FROM stock_quant sq
                 JOIN stock_location sl ON sl.id = sq.location_id
                 JOIN res_company rc ON rc.id = sq.company_id
-                WHERE sq.company_id = ANY(%s) AND sq.product_id = ANY(%s) AND sl.usage = 'internal'
+                WHERE {' AND '.join(cw_where)}
                 GROUP BY sq.product_id, rc.name
                 """,
-                (cids, pids),
+                tuple(cw_params),
             )
             by_p: dict[int, dict] = {}
             for pid, emp, qty in self.env.cr.fetchall():
@@ -449,6 +481,10 @@ class SalesToolsMixin(models.AbstractModel):
                 "ROUND(SUM(sq.quantity * COALESCE((pp.standard_price->>sq.company_id::text)::numeric, 0))::numeric, 2) AS valor_custo,"
                 if self._can_see_costs() else ""
             )
+            val_w = ["sq.company_id = ANY(%s)", "sl.usage = 'internal'", "sq.quantity > 0", "pp.active = TRUE", "pt.active = TRUE"]
+            val_p: list = [cids]
+            self._apply_ir_rule_sql(val_w, val_p, "stock.quant", "sq", cids)
+            self._apply_ir_rule_sql(val_w, val_p, "product.product", "pp", cids)
             rows = self._query_dicts(
                 f"""
                 SELECT rc.name AS empresa,
@@ -461,10 +497,10 @@ class SalesToolsMixin(models.AbstractModel):
                 JOIN product_product pp ON pp.id = sq.product_id
                 JOIN product_template pt ON pt.id = pp.product_tmpl_id
                 JOIN res_company rc ON rc.id = sq.company_id
-                WHERE sq.company_id = ANY(%s) AND sl.usage = 'internal' AND sq.quantity > 0 {b_sql}
+                WHERE {' AND '.join(val_w)} {b_sql}
                 GROUP BY rc.name
                 """,
-                [cids] + b_params,
+                val_p + b_params,
             )
         elif mode in ("rupture_best_sellers", "low_stock"):
             self.env["sale.order"].check_access_rights("read")
@@ -474,6 +510,13 @@ class SalesToolsMixin(models.AbstractModel):
             so_w = ["so.company_id = ANY(%s)", "so.state = 'sale'", "so.date_order >= %s"]
             so_p: list = [cids, cutoff_utc]
             self._apply_sales_scope_sql(so_w, so_p, "so")
+            self._apply_ir_rule_sql(so_w, so_p, "sale.order", "so", cids)
+            sq_w = ["sq.company_id = ANY(%s)", "sl.usage = 'internal'"]
+            sq_p: list = [cids]
+            self._apply_ir_rule_sql(sq_w, sq_p, "stock.quant", "sq", cids)
+            prod_w = ["pp.active = TRUE", "pt.active = TRUE", qty_filter]
+            prod_p: list = list(extra)
+            self._apply_ir_rule_sql(prod_w, prod_p, "product.product", "pp", cids)
             rows = self._query_dicts(
                 f"""
                 WITH sold AS (
@@ -486,7 +529,7 @@ class SalesToolsMixin(models.AbstractModel):
                     SELECT sq.product_id, sq.company_id, SUM(sq.quantity) AS qty
                     FROM stock_quant sq
                     JOIN stock_location sl ON sl.id = sq.location_id
-                    WHERE sq.company_id = ANY(%s) AND sl.usage = 'internal'
+                    WHERE {' AND '.join(sq_w)}
                     GROUP BY sq.product_id, sq.company_id
                 )
                 SELECT pp.default_code, {self._pt_name_sql('pt')} AS produto,
@@ -498,22 +541,39 @@ class SalesToolsMixin(models.AbstractModel):
                 JOIN product_template pt ON pt.id = pp.product_tmpl_id
                 JOIN res_company rc ON rc.id = sold.company_id
                 LEFT JOIN st ON st.product_id = sold.product_id AND st.company_id = sold.company_id
-                WHERE {qty_filter} {b_sql}
+                WHERE {' AND '.join(prod_w)} {b_sql}
                 ORDER BY sold.qtd_vendida DESC
                 LIMIT %s
                 """,
-                so_p + [cids] + extra + b_params + [lim],
+                so_p + sq_p + prod_p + b_params + [lim],
             )
         else:  # slow_moving
             self.env["sale.order"].check_access_rights("read")
             self.env["sale.order.line"].check_access_rights("read")
+            sq_w = ["sq.company_id = ANY(%s)", "sl.usage = 'internal'"]
+            sq_p: list = [cids]
+            self._apply_ir_rule_sql(sq_w, sq_p, "stock.quant", "sq", cids)
+            sm_w = [
+                "pp.active = TRUE",
+                "pt.active = TRUE",
+                """NOT EXISTS (
+                    SELECT 1 FROM sale_order_line sol
+                    JOIN sale_order so ON so.id = sol.order_id
+                    WHERE sol.product_id = st.product_id
+                      AND so.company_id = st.company_id
+                      AND so.state = 'sale'
+                      AND so.date_order >= %s
+                )""",
+            ]
+            sm_p: list = [cutoff_utc]
+            self._apply_ir_rule_sql(sm_w, sm_p, "product.product", "pp", cids)
             rows = self._query_dicts(
                 f"""
                 WITH st AS (
                     SELECT sq.product_id, sq.company_id, SUM(sq.quantity) AS qty
                     FROM stock_quant sq
                     JOIN stock_location sl ON sl.id = sq.location_id
-                    WHERE sq.company_id = ANY(%s) AND sl.usage = 'internal'
+                    WHERE {' AND '.join(sq_w)}
                     GROUP BY sq.product_id, sq.company_id
                     HAVING SUM(sq.quantity) > 0
                 )
@@ -524,18 +584,11 @@ class SalesToolsMixin(models.AbstractModel):
                 JOIN product_product pp ON pp.id = st.product_id
                 JOIN product_template pt ON pt.id = pp.product_tmpl_id
                 JOIN res_company rc ON rc.id = st.company_id
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM sale_order_line sol
-                    JOIN sale_order so ON so.id = sol.order_id
-                    WHERE sol.product_id = st.product_id
-                      AND so.company_id = st.company_id
-                      AND so.state = 'sale'
-                      AND so.date_order >= %s
-                ) {b_sql}
+                WHERE {' AND '.join(sm_w)} {b_sql}
                 ORDER BY valor_venda_parado DESC
                 LIMIT %s
                 """,
-                [cids, cutoff_utc] + b_params + [lim],
+                sq_p + sm_p + b_params + [lim],
             )
         return json.dumps({"mode": mode, "rows": rows}, default=str, ensure_ascii=False)
 
@@ -544,19 +597,30 @@ class SalesToolsMixin(models.AbstractModel):
         self.env["product.template"].check_access_rights("read")
         self.env["res.partner"].check_access_rights("read")
         cids = self._resolve_allowed_companies(args.get("cross_company"))
-        where = ["(si.company_id = ANY(%s) OR si.company_id IS NULL)"]
-        params: list = [cids]
+        where = [
+            "(si.company_id = ANY(%s) OR si.company_id IS NULL)",
+            "(pt.company_id = ANY(%s) OR pt.company_id IS NULL)",
+            "(p.company_id = ANY(%s) OR p.company_id IS NULL)",
+            "pt.active = TRUE",
+            "p.active = TRUE",
+        ]
+        params: list = [cids, cids, cids]
+        self._apply_ir_rule_sql(where, params, "product.supplierinfo", "si", cids)
+        self._apply_ir_rule_sql(where, params, "product.template", "pt", cids)
+        self._apply_ir_rule_sql(where, params, "res.partner", "p", cids)
         pq = self._clean_query(args.get("product_query"))
         sq = self._clean_query(args.get("supplier_name"))
         bq = self._clean_query(args.get("brand"))
         if not pq and not sq and not bq:
             return json.dumps({"error": "Informe produto, fornecedor ou marca."})
         if pq:
-            where.append(f"({self._pt_name_sql('pt')} ILIKE %s OR pt.default_code ILIKE %s OR si.product_code ILIKE %s)")
-            params.extend([f"%{pq}%", f"%{pq}%", f"%{pq}%"])
+            lpq = self._like_param(pq)
+            where.append(f"({self._pt_name_sql('pt')} ILIKE %s ESCAPE '\\' OR pt.default_code ILIKE %s ESCAPE '\\' OR si.product_code ILIKE %s ESCAPE '\\')")
+            params.extend([lpq, lpq, lpq])
         if sq:
-            where.append("(p.name ILIKE %s OR p.vat ILIKE %s)")
-            params.extend([f"%{sq}%", f"%{sq}%"])
+            lsq = self._like_param(sq)
+            where.append("(p.name ILIKE %s ESCAPE '\\' OR p.vat ILIKE %s ESCAPE '\\')")
+            params.extend([lsq, lsq])
         if bq:
             self._add_brand_sql(where, params, bq, "pt")
 
@@ -595,24 +659,27 @@ class SalesToolsMixin(models.AbstractModel):
         where = ["so.company_id = ANY(%s)", "so.state = 'sale'"]
         params: list = [cids]
         self._apply_sales_scope_sql(where, params, "so")
+        self._apply_ir_rule_sql(where, params, "sale.order", "so", cids)
+        self._apply_ir_rule_sql(where, params, "res.partner", "p", cids)
         self._add_date_range_sql(where, params, args.get("date_from"), args.get("date_to"))
 
         if pn:
-            where.append("p.name ILIKE %s")
-            params.append(f"%{pn}%")
+            where.append("p.name ILIKE %s ESCAPE '\\'")
+            params.append(self._like_param(pn))
         else:
             where.append("COALESCE(p.ref, '') != '1'")
         if pq:
-            where.append(f"({self._pt_name_sql('pt')} ILIKE %s OR pp.default_code ILIKE %s)")
-            params.extend([f"%{pq}%", f"%{pq}%"])
+            lpq = self._like_param(pq)
+            where.append(f"({self._pt_name_sql('pt')} ILIKE %s ESCAPE '\\' OR pp.default_code ILIKE %s ESCAPE '\\')")
+            params.extend([lpq, lpq])
         if bq:
             self._add_brand_sql(where, params, bq, "pt")
         if args.get("city"):
-            where.append("p.city ILIKE %s")
-            params.append(f"%{self._clean_query(args['city'])}%")
+            where.append("p.city ILIKE %s ESCAPE '\\'")
+            params.append(self._like_param(self._clean_query(args["city"])))
         if args.get("salesperson_name"):
-            where.append("COALESCE(up.name, u.login) ILIKE %s")
-            params.append(f"%{self._clean_query(args['salesperson_name'])}%")
+            where.append("COALESCE(up.name, u.login) ILIKE %s ESCAPE '\\'")
+            params.append(self._like_param(self._clean_query(args["salesperson_name"])))
 
         lim = self._clamp_limit(args.get("limit"), 30, 50)
         rows = self._query_dicts(
@@ -644,22 +711,32 @@ class SalesToolsMixin(models.AbstractModel):
         self.env["product.product"].check_access_rights("read")
         self.env["stock.quant"].check_access_rights("read")
         pq = self._clean_query(args.get("product_query"))
-        if len(pq) < 2:
+        if not self._has_min_chars(pq, 2):
             return json.dumps({"error": "Informe ao menos 2 caracteres do produto."})
         cid = self.company_id.id
-        min_co = max(1, self._to_int(args.get("min_co_occurrences"), 2))
+        min_co = max(1, min(self._to_int(args.get("min_co_occurrences"), 2), 100000))
         lim = self._clamp_limit(args.get("limit"), 15, 30)
         cutoff_utc = self._local_day_start_utc_str(self._today() - timedelta(days=365))
         stock_having = "AND COALESCE(st.qty, 0) > 0" if args.get("only_in_stock") else ""
 
+        lpq = self._like_param(pq)
         so_w = [
             "so.company_id = %s",
             "so.state = 'sale'",
             "so.date_order >= %s",
-            f"({self._pt_name_sql('pt')} ILIKE %s OR pp.default_code ILIKE %s)",
+            f"({self._pt_name_sql('pt')} ILIKE %s ESCAPE '\\' OR pp.default_code ILIKE %s ESCAPE '\\')",
         ]
-        so_p: list = [cid, cutoff_utc, f"%{pq}%", f"%{pq}%"]
+        so_p: list = [cid, cutoff_utc, lpq, lpq]
         self._apply_sales_scope_sql(so_w, so_p, "so")
+        self._apply_ir_rule_sql(so_w, so_p, "sale.order", "so", [cid])
+        sq_w = ["sq.company_id = %s", "sl.usage = 'internal'"]
+        sq_p: list = [cid]
+        self._apply_ir_rule_sql(sq_w, sq_p, "stock.quant", "sq", [cid])
+        prod_w = ["1=1"]
+        prod_p: list = []
+        if stock_having:
+            prod_w.append("COALESCE(st.qty, 0) > 0")
+        self._apply_ir_rule_sql(prod_w, prod_p, "product.product", "pp2", [cid])
 
         rows = self._query_dicts(
             f"""
@@ -676,7 +753,7 @@ class SalesToolsMixin(models.AbstractModel):
                 SELECT sq.product_id, SUM(sq.quantity) AS qty
                 FROM stock_quant sq
                 JOIN stock_location sl ON sl.id = sq.location_id
-                WHERE sq.company_id = %s AND sl.usage = 'internal'
+                WHERE {' AND '.join(sq_w)}
                 GROUP BY sq.product_id
             )
             SELECT pp2.default_code, {self._pt_name_sql('pt2')} AS produto_relacionado,
@@ -688,12 +765,12 @@ class SalesToolsMixin(models.AbstractModel):
             JOIN product_product pp2 ON pp2.id = sol2.product_id
             JOIN product_template pt2 ON pt2.id = pp2.product_tmpl_id
             LEFT JOIN st ON st.product_id = pp2.id
-            WHERE 1=1 {stock_having}
+            WHERE {' AND '.join(prod_w)}
             GROUP BY pp2.id, pp2.default_code, {self._pt_name_sql('pt2')}, pt2.list_price, st.qty
             HAVING COUNT(DISTINCT sol2.order_id) >= %s
             ORDER BY compras_juntas DESC
             LIMIT %s
             """,
-            so_p + [cid, min_co, lim],
+            so_p + sq_p + prod_p + [min_co, lim],
         )
         return json.dumps(rows, default=str, ensure_ascii=False)
