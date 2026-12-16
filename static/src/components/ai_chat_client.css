@@ -186,6 +186,35 @@
     font-size: 12px;
 }
 
+.somaza-chat-img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    border-radius: 8px;
+    border: 1px solid #e2e8f0;
+    margin: 8px 0;
+    background: #ffffff;
+}
+
+.somaza-download-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    margin: 4px 0;
+    border-radius: 6px;
+    background: #ede9fe;
+    color: #4c1d95;
+    font-weight: 600;
+    font-size: 13px;
+    text-decoration: none;
+}
+
+.somaza-download-btn:hover {
+    background: #ddd6fe;
+    color: #3b0764;
+}
+
 .somaza-chat-input-bar {
     background: #ffffff;
     border-top: 1px solid #e2e8f0;

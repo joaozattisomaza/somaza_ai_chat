@@ -17,6 +17,7 @@ function formatMessageHtml(text) {
     let safe = escapeHtml(text).replace(/\u0000/g, "");
     const codeBlocks = [];
     const inlineCodes = [];
+    const attachments = [];
     safe = safe.replace(/```[^\n]*\n?([\s\S]*?)```/g, (_, body) => {
         const idx = codeBlocks.length;
         codeBlocks.push(`<pre class="somaza-code-block"><code>${body.replace(/\n$/, "")}</code></pre>`);
@@ -27,11 +28,22 @@ function formatMessageHtml(text) {
         inlineCodes.push(`<code>${body}</code>`);
         return `\u0000IC_${idx}\u0000`;
     });
+    safe = safe.replace(/!\[([^\]]*)\]\((\/web\/content\/\d+)\)/g, (_, alt, url) => {
+        const idx = attachments.length;
+        attachments.push(`<img class="somaza-chat-img" src="${url}" alt="${alt}" loading="lazy"/>`);
+        return `\u0000AT_${idx}\u0000`;
+    });
+    safe = safe.replace(/\[([^\]]+)\]\((\/web\/content\/\d+(?:\?download=true)?)\)/g, (_, label, url) => {
+        const idx = attachments.length;
+        attachments.push(`<a class="somaza-download-btn" href="${url}" target="_blank" rel="noopener">&#128206; ${label}</a>`);
+        return `\u0000AT_${idx}\u0000`;
+    });
     safe = safe.replace(/^### (.+)\n?/gm, "<h6>$1</h6>");
     safe = safe.replace(/^## (.+)\n?/gm, "<h5>$1</h5>");
     safe = safe.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
     safe = safe.replace(/^[\*\-] (.+)$/gm, "• $1");
     safe = safe.replace(/\n/g, "<br/>");
+    safe = safe.replace(/\u0000AT_(\d+)\u0000/g, (_, idx) => attachments[Number(idx)] || "");
     safe = safe.replace(/\u0000IC_(\d+)\u0000/g, (_, idx) => inlineCodes[Number(idx)] || "");
     safe = safe.replace(/\u0000CB_(\d+)\u0000/g, (_, idx) => codeBlocks[Number(idx)] || "");
     return markup(safe);

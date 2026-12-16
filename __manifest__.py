@@ -12,6 +12,7 @@
         "purchase",
         "stock",
         "account",
+        "crm",
         "ai_connection_openai",
     ],
     "external_dependencies": {
@@ -20,7 +21,9 @@
     "data": [
         "security/ir.model.access.csv",
         "security/ir_rule.xml",
+        "data/ir_cron.xml",
         "views/ai_chat_views.xml",
+        "views/ai_reactivation_views.xml",
     ],
     "assets": {
         "web.assets_backend": [

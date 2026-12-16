@@ -2,7 +2,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from odoo.exceptions import AccessError, UserError
+from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.tests.common import TransactionCase
 
 
@@ -250,3 +250,124 @@ class TestSomazaAIChat(TransactionCase):
             mock_cls.return_value.chat.completions.create.side_effect = [r1, r2]
             data = chat_a.action_ask_api("Teste savepoint")
         self.assertEqual(data["messages"][-1]["content"], "Recuperado OK")
+
+    def test_crm_reactivation_creates_deduplicated_leads(self):
+        vip = self.env["res.partner"].create({
+            "name": "Cliente VIP Inativo",
+            "phone": "49999990000",
+            "user_id": self.user_b.id,
+        })
+        self.env["sale.order"].create({
+            "partner_id": vip.id,
+            "user_id": self.user_b.id,
+            "company_id": self.company_a.id,
+            "state": "sale",
+            "date_order": "2025-01-10 12:00:00",
+            "order_line": [(0, 0, {
+                "product_id": self.product.id,
+                "product_uom_qty": 4.0,
+                "price_unit": 1500.0,
+            })],
+        })
+        cfg = self.env["somaza.ai.reactivation.config"].create({
+            "company_id": self.company_a.id,
+            "min_days_inactive": 180,
+            "max_days_inactive": 1500,
+            "min_total_spent": 5000.0,
+        })
+        ai_json = json.dumps({str(vip.id): {"gancho": "Cliente VIP", "abordagem": "Oi VIP, temos sofas novos!"}})
+        r_ai = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=ai_json))])
+        with patch("odoo.addons.somaza_ai_chat.models.ai_reactivation.OpenAI") as mock_cls:
+            mock_cls.return_value.chat.completions.create.return_value = r_ai
+            created = cfg._run_reactivation()
+        self.assertGreaterEqual(created, 1)
+        lead = self.env["crm.lead"].search([("partner_id", "=", vip.id)], limit=1)
+        self.assertTrue(lead)
+        self.assertEqual(lead.user_id, self.user_b)
+        self.assertIn("Oi VIP, temos sofas novos!", lead.description)
+        self.assertIn("6.000,00", lead.description)
+
+        # Second run must not duplicate even if renamed
+        lead.write({"name": "VIP Renomeado", "active": False})
+        self.assertEqual(cfg._run_reactivation(), 0)
+
+        # Non-manager cannot trigger reactivation
+        with self.assertRaises(UserError):
+            cfg.with_user(self.user_a).action_run_now()
+
+        # Invalid interval raises ValidationError
+        with self.assertRaises(ValidationError):
+            cfg.write({"min_days_inactive": 400, "max_days_inactive": 100})
+
+        # Fallback works when AI errors out, and overdue customer is excluded
+        delinq = self.env["res.partner"].create({"name": "VIP Inadimplente", "phone": "49999991111"})
+        self.env["sale.order"].create({
+            "partner_id": delinq.id,
+            "company_id": self.company_a.id,
+            "state": "sale",
+            "date_order": "2025-01-10 12:00:00",
+            "order_line": [(0, 0, {"product_id": self.product.id, "product_uom_qty": 4.0, "price_unit": 1500.0})],
+        })
+        inv = self.env["account.move"].create({
+            "move_type": "out_invoice",
+            "partner_id": delinq.id,
+            "company_id": self.company_a.id,
+            "invoice_date": "2025-02-01",
+            "invoice_date_due": "2025-02-10",
+            "invoice_line_ids": [(0, 0, {"product_id": self.product.id, "quantity": 1, "price_unit": 500.0})],
+        })
+        inv.action_post()
+        vip2 = self.env["res.partner"].create({"name": "VIP Adimplente 2", "phone": "49999992222"})
+        self.env["sale.order"].create({
+            "partner_id": vip2.id,
+            "company_id": self.company_a.id,
+            "state": "sale",
+            "date_order": "2025-01-10 12:00:00",
+            "order_line": [(0, 0, {"product_id": self.product.id, "product_uom_qty": 4.0, "price_unit": 1500.0})],
+        })
+        with patch("odoo.addons.somaza_ai_chat.models.ai_reactivation.OpenAI") as mock_cls:
+            mock_cls.return_value.chat.completions.create.side_effect = RuntimeError("API down")
+            created2 = cfg._run_reactivation()
+        self.assertEqual(created2, 1)
+        self.assertFalse(self.env["crm.lead"].search([("partner_id", "=", delinq.id)]))
+        self.assertTrue(self.env["crm.lead"].search([("partner_id", "=", vip2.id)]))
+
+    def test_reasoning_effort_fallback_on_unsupported_model(self):
+        chat_a = self.env["somaza.ai.chat"].with_user(self.user_a).create({"name": "Nova Consulta"})
+        r_ok = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="OK sem effort", tool_calls=[]))])
+        with patch("odoo.addons.somaza_ai_chat.models.ai_chat.OpenAI") as mock_cls:
+            mock_cls.return_value.chat.completions.create.side_effect = [
+                Exception("Error 400: Unknown parameter: 'reasoning_effort'"),
+                r_ok,
+            ]
+            data = chat_a.action_ask_api("Oi", reasoning_effort="high")
+        self.assertEqual(data["messages"][-1]["content"], "OK sem effort")
+        self.assertEqual(mock_cls.return_value.chat.completions.create.call_count, 2)
+        self.assertNotIn("reasoning_effort", mock_cls.return_value.chat.completions.create.call_args.kwargs)
+
+    def test_export_spreadsheet_and_render_chart_attachments(self):
+        chat_a = self.env["somaza.ai.chat"].with_user(self.user_a).create({"name": "Exports"})
+        res_xls = json.loads(chat_a._exec_tool("export_spreadsheet", {
+            "title": "Vendas Mensais",
+            "columns": ["Mês", "Total"],
+            "rows": [["2026-01", 15000.5], ["2026-02", 22000.0]],
+        }))
+        self.assertIn("/web/content/", res_xls["download_url"])
+        att_xls = self.env["ir.attachment"].browse(res_xls["attachment_id"])
+        self.assertEqual(att_xls.res_model, "somaza.ai.chat")
+        self.assertEqual(att_xls.res_id, chat_a.id)
+        # User B must not read User A's attachment
+        with self.assertRaises(AccessError):
+            att_xls.with_user(self.user_b).check("read")
+
+        for ctype in ("bar", "line", "pie"):
+            res_svg = json.loads(chat_a._exec_tool("render_chart", {
+                "chart_type": ctype,
+                "title": f"Teste {ctype}",
+                "labels": ["Jan", "Fev"],
+                "values": [1000, 2500],
+                "unit": "R$",
+            }))
+            att_svg = self.env["ir.attachment"].browse(res_svg["attachment_id"])
+            self.assertEqual(att_svg.mimetype, "image/svg+xml")
+            self.assertIn("<svg", att_svg.raw.decode("utf-8"))

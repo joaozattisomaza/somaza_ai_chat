@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_somaza_ai_reactivation_list" model="ir.ui.view">
+        <field name="name">somaza.ai.reactivation.config.list</field>
+        <field name="model">somaza.ai.reactivation.config</field>
+        <field name="arch" type="xml">
+            <list string="Reativação Diária de Clientes">
+                <field name="name"/>
+                <field name="company_id"/>
+                <field name="min_days_inactive"/>
+                <field name="max_days_inactive"/>
+                <field name="min_total_spent"/>
+                <field name="max_leads_per_run"/>
+                <field name="last_run_at"/>
+                <field name="last_run_summary"/>
+                <field name="active" widget="boolean_toggle"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_somaza_ai_reactivation_form" model="ir.ui.view">
+        <field name="name">somaza.ai.reactivation.config.form</field>
+        <field name="model">somaza.ai.reactivation.config</field>
+        <field name="arch" type="xml">
+            <form string="Regra de Reativação CRM">
+                <header>
+                    <button name="action_run_now" type="object" string="Executar Reativação Agora" class="btn-primary"/>
+                </header>
+                <sheet>
+                    <div class="oe_title">
+                        <h1>
+                            <field name="name"/>
+                        </h1>
+                    </div>
+                    <group>
+                        <group string="Critérios de Seleção">
+                            <field name="company_id"/>
+                            <field name="active"/>
+                            <field name="min_days_inactive"/>
+                            <field name="max_days_inactive"/>
+                            <field name="min_total_spent"/>
+                            <field name="exclude_delinquent"/>
+                        </group>
+                        <group string="CRM &amp; Inteligência Artificial">
+                            <field name="dedup_days"/>
+                            <field name="max_leads_per_run"/>
+                            <field name="reasoning_effort"/>
+                            <field name="fallback_user_id"/>
+                            <field name="tag_id"/>
+                        </group>
+                    </group>
+                    <group string="Última Execução">
+                        <field name="last_run_at"/>
+                        <field name="last_run_summary"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_somaza_ai_reactivation" model="ir.actions.act_window">
+        <field name="name">Reativação CRM</field>
+        <field name="res_model">somaza.ai.reactivation.config</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <menuitem id="menu_somaza_ai_reactivation"
+              name="Reativação CRM"
+              parent="menu_somaza_ai_root"
+              action="action_somaza_ai_reactivation"
+              groups="sales_team.group_sale_manager,base.group_system"
+              sequence="30"/>
+</odoo>

@@ -371,4 +371,38 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "export_spreadsheet",
+            "description": "Gera uma planilha Excel (.xlsx) ou CSV com os dados consultados e retorna o link markdown de download.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Nome do arquivo/relatorio"},
+                    "columns": {"type": "array", "items": {"type": "string"}},
+                    "rows": {"type": "array", "items": {"type": "array", "items": {}}},
+                },
+                "required": ["title", "columns", "rows"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "render_chart",
+            "description": "Gera um grafico visual (barra, linha ou pizza) em SVG e retorna o markdown da imagem para exibir no chat.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "chart_type": {"type": "string", "enum": ["bar", "line", "pie"]},
+                    "title": {"type": "string"},
+                    "labels": {"type": "array", "items": {"type": "string"}},
+                    "values": {"type": "array", "items": {"type": "number"}},
+                    "unit": {"type": "string", "description": "Ex: R$, un, %"},
+                },
+                "required": ["chart_type", "title", "labels", "values"],
+            },
+        },
+    },
 ]
