@@ -1,17 +1,20 @@
 .somaza-chat-wrapper {
     display: flex;
-    height: calc(100vh - 46px);
+    height: calc(100dvh - 52px);
+    max-height: calc(100dvh - 52px);
     background: #f8fafc;
     overflow: hidden;
+    position: relative;
 }
 
 .somaza-chat-sidebar {
-    width: 260px;
+    width: 270px;
     background: #ffffff;
     border-right: 1px solid #e2e8f0;
     padding: 14px;
     display: flex;
     flex-direction: column;
+    flex-shrink: 0;
 }
 
 .somaza-chat-list {
@@ -31,6 +34,7 @@
     cursor: pointer;
     font-size: 13px;
     color: #334155;
+    gap: 6px;
 }
 
 .somaza-chat-item:hover {
@@ -43,25 +47,41 @@
     font-weight: 600;
 }
 
+.somaza-chat-item-meta {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+}
+
 .somaza-chat-item-title {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    flex: 1;
+}
+
+.somaza-chat-item-comp {
+    font-size: 10px;
+    color: #64748b;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .somaza-chat-del {
     border: none;
     background: transparent;
     color: #94a3b8;
-    font-size: 16px;
+    font-size: 18px;
     line-height: 1;
-    padding: 0 4px;
+    padding: 4px 8px;
     cursor: pointer;
+    border-radius: 4px;
 }
 
 .somaza-chat-del:hover {
     color: #ef4444;
+    background: #fee2e2;
 }
 
 .somaza-chat-main {
@@ -78,6 +98,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 10px;
 }
 
 .somaza-chat-messages {
@@ -92,7 +113,7 @@
 .somaza-chat-empty {
     margin: auto;
     text-align: center;
-    max-width: 560px;
+    max-width: 580px;
     color: #475569;
 }
 
@@ -117,7 +138,7 @@
 }
 
 .somaza-msg-bubble {
-    max-width: 78%;
+    max-width: 80%;
     padding: 11px 15px;
     border-radius: 14px;
     font-size: 14px;
@@ -131,11 +152,28 @@
     border-bottom-right-radius: 4px;
 }
 
+.somaza-msg-row.user .somaza-msg-bubble code {
+    background: rgba(255, 255, 255, 0.2);
+    color: #ffffff;
+    padding: 1px 5px;
+    border-radius: 4px;
+}
+
 .somaza-msg-row.assistant .somaza-msg-bubble {
     background: #ffffff;
     color: #1e293b;
     border: 1px solid #e2e8f0;
     border-bottom-left-radius: 4px;
+}
+
+.somaza-code-block {
+    background: #0f172a;
+    color: #f8fafc;
+    padding: 10px 12px;
+    border-radius: 8px;
+    overflow-x: auto;
+    margin: 6px 0;
+    font-size: 12px;
 }
 
 .somaza-chat-input-bar {
@@ -149,4 +187,32 @@
 
 .somaza-chat-input-bar textarea {
     resize: none;
+}
+
+@media (max-width: 767.98px) {
+    .somaza-chat-sidebar {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        z-index: 20;
+        transform: translateX(-100%);
+        transition: transform 0.2s ease;
+        box-shadow: 2px 0 12px rgba(0, 0, 0, 0.12);
+    }
+
+    .somaza-chat-sidebar.open {
+        transform: translateX(0);
+    }
+
+    .somaza-msg-bubble {
+        max-width: 92%;
+    }
+
+    .somaza-chat-input-bar,
+    .somaza-chat-header,
+    .somaza-chat-messages {
+        padding-left: 12px;
+        padding-right: 12px;
+    }
 }

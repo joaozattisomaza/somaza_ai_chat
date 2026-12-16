@@ -4,10 +4,9 @@
         <field name="name">somaza.ai.chat.list</field>
         <field name="model">somaza.ai.chat</field>
         <field name="arch" type="xml">
-            <list string="Conversas com IA">
+            <list string="Conversas com IA" create="false">
                 <field name="name"/>
                 <field name="company_id"/>
-                <field name="connection_id"/>
                 <field name="user_id"/>
                 <field name="write_date"/>
             </list>
@@ -18,17 +17,16 @@
         <field name="name">somaza.ai.chat.form</field>
         <field name="model">somaza.ai.chat</field>
         <field name="arch" type="xml">
-            <form string="Assistente IA">
+            <form string="Assistente IA" create="false" edit="false">
                 <sheet>
                     <div class="oe_title">
                         <h1>
-                            <field name="name" placeholder="Assunto da consulta..."/>
+                            <field name="name" readonly="1"/>
                         </h1>
                     </div>
                     <group>
                         <group>
-                            <field name="company_id"/>
-                            <field name="connection_id"/>
+                            <field name="company_id" readonly="1"/>
                         </group>
                         <group>
                             <field name="user_id" readonly="1"/>
@@ -59,7 +57,7 @@
         <field name="domain">[('user_id', '=', uid)]</field>
     </record>
 
-    <menuitem id="menu_somaza_ai_root" name="Assistente IA" action="action_somaza_ai_chat_client" sequence="5"/>
+    <menuitem id="menu_somaza_ai_root" name="Assistente IA" sequence="5"/>
     <menuitem id="menu_somaza_ai_chat" name="Chat IA" parent="menu_somaza_ai_root" action="action_somaza_ai_chat_client" sequence="10"/>
     <menuitem id="menu_somaza_ai_history" name="Histórico (Tabela)" parent="menu_somaza_ai_root" action="action_somaza_ai_chat" sequence="20"/>
 </odoo>

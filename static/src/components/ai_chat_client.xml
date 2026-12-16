@@ -2,16 +2,23 @@
 <templates xml:space="preserve">
     <t t-name="somaza_ai_chat.ChatClient">
         <div class="somaza-chat-wrapper">
-            <aside class="somaza-chat-sidebar">
-                <button class="btn btn-primary w-100 mb-3" t-on-click="newChat">
+            <aside t-attf-class="somaza-chat-sidebar #{state.sidebarOpen ? 'open' : ''}">
+                <div class="d-flex justify-content-between align-items-center mb-2 d-md-none">
+                    <strong>Conversas</strong>
+                    <button class="btn btn-sm btn-light" t-on-click="toggleSidebar">✕</button>
+                </div>
+                <button class="btn btn-primary w-100 mb-3" t-on-click="startLocalNewChat">
                     + Nova Conversa
                 </button>
                 <div class="somaza-chat-list">
                     <t t-foreach="state.chats" t-as="chat" t-key="chat.id">
                         <div t-attf-class="somaza-chat-item #{state.activeChatId === chat.id ? 'active' : ''}"
                              t-on-click="() => this.selectChat(chat.id)">
-                            <span class="somaza-chat-item-title" t-esc="chat.name"/>
-                            <button class="somaza-chat-del" title="Excluir"
+                            <div class="somaza-chat-item-meta">
+                                <span class="somaza-chat-item-title" t-esc="chat.name"/>
+                                <small class="somaza-chat-item-comp" t-if="chat.company_id" t-esc="chat.company_id[1]"/>
+                            </div>
+                            <button class="somaza-chat-del" title="Excluir conversa" aria-label="Excluir conversa"
                                     t-on-click="(ev) => this.deleteChat(chat.id, ev)">×</button>
                         </div>
                     </t>
@@ -20,32 +27,52 @@
 
             <main class="somaza-chat-main">
                 <header class="somaza-chat-header">
-                    <div>
-                        <strong t-esc="state.activeChatName"/>
-                        <span class="badge bg-secondary ms-2" t-if="state.companyName" t-esc="state.companyName"/>
+                    <div class="d-flex align-items-center gap-2 min-w-0">
+                        <button class="btn btn-sm btn-outline-secondary d-md-none" t-on-click="toggleSidebar" aria-label="Conversas">
+                            ☰
+                        </button>
+                        <strong class="text-truncate" t-esc="state.activeChatName"/>
+                        <span class="badge bg-secondary" t-if="state.companyName" t-esc="state.companyName"/>
                     </div>
-                    <small class="text-muted" t-if="state.modelName">
+                    <small class="text-muted d-none d-sm-inline" t-if="state.modelName">
                         Modelo: <t t-esc="state.modelName"/>
                     </small>
                 </header>
 
+                <div class="alert alert-warning m-2 py-2 px-3 d-flex justify-content-between align-items-center"
+                     t-if="companyMismatch">
+                    <span>
+                        Esta conversa consulta a empresa <strong t-esc="state.companyName"/>.
+                        Clique em <strong>+ Nova Conversa</strong> para consultar a empresa atual.
+                    </span>
+                    <button class="btn btn-sm btn-warning ms-2" t-on-click="startLocalNewChat">Nova Conversa</button>
+                </div>
+
                 <div class="somaza-chat-messages">
-                    <t t-if="state.messages.length === 0">
+                    <t t-if="state.loadingChat">
+                        <div class="text-center text-muted my-auto">Carregando conversa...</div>
+                    </t>
+
+                    <t t-elif="state.messages.length === 0">
                         <div class="somaza-chat-empty">
                             <h4>Assistente IA — Somaza</h4>
-                            <p>Pergunte sobre vendas, estoque, clientes, financeiro ou clientes inativos.</p>
+                            <p>Pergunte sobre vendas, estoque, clientes, financeiro, fornecedores ou CRM.</p>
                             <div class="somaza-chat-suggestions">
                                 <button class="btn btn-outline-secondary btn-sm"
-                                        t-on-click="() => this.sendMessage('Quanto vendemos em 2026?')">
-                                    Quanto vendemos em 2026?
+                                        t-on-click="() => this.sendMessage('Resumo executivo de vendas e financeiro de hoje')">
+                                    Resumo executivo de hoje
+                                </button>
+                                <button class="btn btn-outline-secondary btn-sm"
+                                        t-on-click="() => this.sendMessage('Quanto vendemos em ' + state.currentYear + ' por mês?')">
+                                    Faturamento por mês (<t t-esc="state.currentYear"/>)
                                 </button>
                                 <button class="btn btn-outline-secondary btn-sm"
                                         t-on-click="() => this.sendMessage('Quais os 10 clientes VIPs sem comprar há 180 dias?')">
-                                    Top 10 VIPs inativos (180 dias)
+                                    Top 10 VIPs inativos (180d)
                                 </button>
                                 <button class="btn btn-outline-secondary btn-sm"
-                                        t-on-click="() => this.sendMessage('Qual o total de contas a receber vencidas hoje?')">
-                                    Contas a receber vencidas
+                                        t-on-click="() => this.sendMessage('Quais as faixas de atraso do contas a receber?')">
+                                    Faixas de atraso (Receber)
                                 </button>
                             </div>
                         </div>
@@ -54,12 +81,12 @@
                     <t t-foreach="state.messages" t-as="msg" t-key="msg.id">
                         <div t-attf-class="somaza-msg-row #{msg.role === 'user' ? 'user' : 'assistant'}">
                             <div class="somaza-msg-bubble">
-                                <t t-out="formatHtml(msg.content)"/>
+                                <t t-out="msg.html"/>
                             </div>
                         </div>
                     </t>
 
-                    <t t-if="state.loading">
+                    <t t-if="isActiveLoading">
                         <div class="somaza-msg-row assistant">
                             <div class="somaza-msg-bubble text-muted">
                                 Consultando o Odoo e gerando resposta...
@@ -68,20 +95,23 @@
                     </t>
 
                     <t t-if="state.error">
-                        <div class="alert alert-danger m-2" role="alert" t-esc="state.error"/>
+                        <div class="alert alert-danger m-2 d-flex justify-content-between align-items-center" role="alert">
+                            <span t-esc="state.error"/>
+                            <button type="button" class="btn-close ms-2" aria-label="Fechar" t-on-click="clearError"/>
+                        </div>
                     </t>
 
                     <div t-ref="messagesEnd"/>
                 </div>
 
                 <footer class="somaza-chat-input-bar">
-                    <textarea class="form-control" rows="2"
+                    <textarea class="form-control" rows="2" maxlength="2000"
                               placeholder="Digite sua pergunta e aperte Enter..."
                               t-model="state.input"
                               t-on-keydown="onKeyDown"
-                              t-att-disabled="state.loading"/>
+                              t-att-disabled="isActiveLoading"/>
                     <button class="btn btn-primary" t-on-click="() => this.sendMessage()"
-                            t-att-disabled="state.loading">
+                            t-att-disabled="isActiveLoading || !state.input.trim()">
                         Enviar
                     </button>
                 </footer>
